@@ -112,6 +112,13 @@ hl.window_rule({
 })
 
 hl.window_rule({
+	name = "dsh",
+	opacity = "0.95 0.95",
+	no_blur = true,
+	match = { title = ".+DeepSeek Harness$" },
+})
+
+hl.window_rule({
     name = "windowrule-24",
     opacity = "0.9 0.9",
     match = { class = "^(dev.zed.Zed)$" },

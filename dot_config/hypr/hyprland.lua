@@ -1,9 +1,23 @@
 -- Migrated from hyprland.conf for Hyprland 0.55+
 -- hyprpaper remains on hyprlang via hyprpaper.conf
 
-hl.monitor({ output = "DP-1", mode = "2560x1440@165", position = "1920x0", scale = "1", vrr = 0 })
+hl.monitor({ 
+	output = "DP-1",
+	mode = "2560x1440@165",
+	position = "1920x0",
+	scale = "1",
+	vrr = 0,
+	bitdepth = 10,
+	cm = "srgb",
+    supports_hdr = -1,
+})
 hl.monitor({ output = "HDMI-A-2", mode = "1920x1080", position = "0x0", scale = "1" })
 hl.monitor({ output = "HDMI-A-1", mode = "1920x1080@75", position = "4480x0", scale = "1" })
+hl.config({
+    render = {
+        cm_auto_hdr = 0,
+    },
+})
 
 hl.workspace_rule({ workspace = "1", monitor = "DP-1", persistent = true, default = true })
 hl.workspace_rule({ workspace = "2", monitor = "DP-1" })
@@ -120,6 +134,18 @@ hl.config({
 hl.config({
     debug = {
         vfr = true,
+    },
+})
+
+-- Fullscreen washout fix: on the 10-bit DP-1 output Hyprland's "auto HDR in
+-- fullscreen" switches SDR content into the HDR/CM path, so a fullscreen window
+-- renders ~1.33x brighter (washed grey) than the same window tiled. Measured
+-- 2026-11-25: tiled rgb(52,101,164) vs fullscreen rgb(68,136,221) with
+-- cm_auto_hdr=1; identical colors with cm_auto_hdr=0. HDR still works manually
+-- per-window (window rule `no_auto_hdr` / monitor HDR), just not auto-switched.
+hl.config({
+    render = {
+        cm_auto_hdr = 0,
     },
 })
 
