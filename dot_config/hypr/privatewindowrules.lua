@@ -3,7 +3,7 @@ local hideSensitive = hl.window_rule({
     name = "hide_sensitive_apps",
     no_screen_share = true,
     match = { 
-    	class = "^(zen-work)$",
+    	class = "^(zen-work|ardia-work)$",
    	}
 })
 hideSensitive:set_enabled(false)

@@ -264,3 +264,24 @@ hl.layer_rule({
   no_anim = true,
   animation = "none",
 })
+
+-- Ardia (Chromium fork) turns non-interactive parts of its UI into window-drag
+-- regions: a left-button drag there asks the compositor for xdg_toplevel.move.
+-- Since Hyprland 0.56 that request is honoured (0.55 and earlier ignored it), so
+-- dragging Ardia's empty sidebar area flew the window out of its tile. 0.57 added
+-- this rule to drop the request; SUPER+LMB window drag still works.
+hl.window_rule({
+  name = "ardia-no-xdg-drags",
+  no_xdg_drags = true,
+  match = { class = "ardia" },
+})
+
+-- Ardia «Work» (the isolated second instance, class ardia-work from
+-- ~/.local/bin/ardia-router) lives on workspace 6 and never steals focus:
+-- external work links land there without pulling the user off their workspace.
+-- hl.window_rule({
+--   name = "ardia-work-workspace-6",
+--   workspace = "6",
+--   no_initial_focus = true,
+--   match = { class = "^(ardia-work)$" },
+-- })
