@@ -8,6 +8,15 @@ local hideSensitive = hl.window_rule({
 })
 hideSensitive:set_enabled(false)
 
+local hideGmail = hl.window_rule({
+    name = "hide_sensitive_gmail",
+    no_screen_share = true,
+    match = { 
+    	title = ".*Gmail - Ardia$"
+   	}
+})
+hideGmail:set_enabled(false)
+
 -- Telegram (64Gram): скрываем все окна, кроме окна с чатом «Satont.»
 local hideTelegram = hl.window_rule({
     name = "hide_telegram",
@@ -56,6 +65,7 @@ local function setPrivacy(enabled)
     hideWorkStuff:set_enabled(enabled)
     hideDiscord:set_enabled(enabled)
     hideTelegram:set_enabled(enabled)
+    hideGmail:set_enabled(enabled)
     
     if enabled then
         hl.notification.create({ 
