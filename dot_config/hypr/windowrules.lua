@@ -285,3 +285,9 @@ hl.window_rule({
 --   no_initial_focus = true,
 --   match = { class = "^(ardia-work)$" },
 -- })
+
+hl.window_rule({
+    name = "chrome-extensions-float",
+    match = { class = "^chrome-.*" },
+    float = true,
+})
