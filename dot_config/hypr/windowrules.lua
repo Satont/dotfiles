@@ -22,7 +22,7 @@ hl.window_rule({
     name = "windowrule-4",
     float = true,
     size = "(monitor_w*0.5) (monitor_h*0.5)",
-    match = { class = "org.gnome.Nautilus" },
+    match = { class = "^(dev\\.noctalia\\.luciole(-chooser)?)$" },
 })
 
 hl.window_rule({
@@ -109,13 +109,6 @@ hl.window_rule({
 	opacity = "0.95 0.95",
 	no_blur = true,
 	match = { class = "^(chatgpt)$" },
-})
-
-hl.window_rule({
-	name = "dsh",
-	opacity = "0.95 0.95",
-	no_blur = true,
-	match = { title = ".+DeepSeek Harness$" },
 })
 
 hl.window_rule({

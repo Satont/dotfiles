@@ -185,7 +185,7 @@ hl.config({
 
 MAIN_MOD = "SUPER"
 TERMINAL = "ghostty"
-FILE_MANAGER = "nautilus"
+FILE_MANAGER = "luciole"
 BROWSER = "zen-browser"
 MENU = "vicinae vicinae://toggle"
 
@@ -194,3 +194,5 @@ require("env")
 require("exec")
 require("binds")
 require("privatewindowrules")
+
+hl.bind("CTRL + SHIFT + 2", hl.dsp.global("com.t3tools.T3Code:capture-window"))
