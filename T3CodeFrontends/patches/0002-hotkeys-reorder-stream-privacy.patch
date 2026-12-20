@@ -1,0 +1,601 @@
+From f9592f1c3112bf600dc2edb38758504687b1a0c1 Mon Sep 17 00:00:00 2001
+From: Satont <satontworldwide@gmail.com>
+Date: Sun, 20 Dec 2026 18:35:04 +0300
+Subject: [PATCH] feat(web): add profile hotkeys, reordering, and Hyprland
+ stream privacy marker
+
+---
+ apps/web/src/appInit.tsx                      | 142 ++++++++++++++-
+ .../components/sidebar/SidebarProfileBar.tsx  | 167 ++++++++++++++++--
+ apps/web/src/sidebarProfilesStore.ts          |  33 +++-
+ 3 files changed, 327 insertions(+), 15 deletions(-)
+
+diff --git a/apps/web/src/appInit.tsx b/apps/web/src/appInit.tsx
+index 705860594d..02212dfa94 100644
+--- a/apps/web/src/appInit.tsx
++++ b/apps/web/src/appInit.tsx
+@@ -3,7 +3,12 @@ import {
+   scopeProjectRef,
+   scopeThreadRef,
+ } from "@t3tools/client-runtime/environment";
+-import type { ScopedThreadRef } from "@t3tools/contracts";
++import {
++  buildProjectGroups,
++  derivePhysicalProjectKey,
++  selectProjectGroupingSettings,
++} from "@t3tools/client-runtime/state/project-grouping";
++import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
+ import type { ClientSettings } from "@t3tools/contracts/settings";
+ import { createBrowserHistory, createHashHistory } from "@tanstack/react-router";
+ import * as Schema from "effect/Schema";
+@@ -73,6 +78,8 @@ import {
+   threadEnvironment,
+ } from "./state/threads";
+ import { resolveActiveThreadRouteRef, resolveThreadRouteTarget } from "./threadRoutes";
++import { STREAM_SAFE_TITLE_MARKER, useSidebarProfilesStore } from "./sidebarProfilesStore";
++import type { Project } from "./types";
+ 
+ /** Writes appearance settings onto the document, touching only the groups that changed. */
+ function startClientAppearance(): void {
+@@ -148,6 +155,115 @@ function readOpenThreadRef(router: AppRouter): ScopedThreadRef | null {
+   return resolveActiveThreadRouteRef(target, draft);
+ }
+ 
++function applyStreamMarker(title: string, streamSafe: boolean): string {
++  const cleaned = title.endsWith(STREAM_SAFE_TITLE_MARKER)
++    ? title.slice(0, -STREAM_SAFE_TITLE_MARKER.length)
++    : title;
++  return streamSafe ? `${cleaned}${STREAM_SAFE_TITLE_MARKER}` : cleaned;
++}
++
++function isProjectInPrivateKeys(
++  project: Project,
++  projects: readonly Project[],
++  primaryEnvironmentId: EnvironmentId | null,
++  privateProjectKeys: ReadonlySet<string>,
++): boolean {
++  const physicalKey = derivePhysicalProjectKey(project);
++  if (privateProjectKeys.has(physicalKey)) return true;
++  const groups = buildProjectGroups({
++    projects,
++    groupScratchProjects: true,
++    settings: selectProjectGroupingSettings(getClientSettings()),
++    preferredEnvironmentId: primaryEnvironmentId,
++  });
++  for (const group of groups) {
++    if (!privateProjectKeys.has(group.key)) continue;
++    if (
++      group.members.some(
++        (member) =>
++          member.project.environmentId === project.environmentId &&
++          member.project.id === project.id,
++      )
++    ) {
++      return true;
++    }
++  }
++  return false;
++}
++
++/**
++ * Fail-safe stream privacy check: only marks the window stream-safe when a non-private profile
++ * is active (never "All projects") and the currently open thread/draft/project does not belong
++ * to any profile marked `hideOnStream`.
++ */
++function readOpenDraftProjectSignature(router: AppRouter): string | null {
++  const target = resolveThreadRouteTarget(router.state.matches.at(-1)?.params ?? {});
++  if (target?.kind !== "draft") return null;
++  const draft = useComposerDraftStore.getState().getDraftSession(target.draftId);
++  return draft ? `${draft.environmentId}:${draft.projectId}:${draft.logicalProjectKey}` : "missing";
++}
++
++function isWindowStreamSafe(router: AppRouter): boolean {
++  if (!isClientSettingsHydrated()) return false;
++  const { profiles, activeProfileId } = useSidebarProfilesStore.getState();
++  const activeProfile = profiles.find((profile) => profile.id === activeProfileId) ?? null;
++  if (activeProfile === null || activeProfile.hideOnStream) return false;
++
++  const privateProjectKeys = new Set(
++    profiles.filter((profile) => profile.hideOnStream).flatMap((profile) => profile.projectKeys),
++  );
++  if (privateProjectKeys.size === 0) return true;
++
++  const params = (router.state.matches.at(-1)?.params ?? {}) as Record<string, unknown>;
++  const projects = appAtomRegistry.get(environmentProjects.projectsAtom);
++  const primaryEnvironmentId =
++    appAtomRegistry.get(primaryServerConfigAtom)?.environment.environmentId ?? null;
++
++  if (typeof params.projectKey === "string") {
++    if (privateProjectKeys.has(params.projectKey)) return false;
++    const matchedProject = projects.find(
++      (candidate) => derivePhysicalProjectKey(candidate) === params.projectKey,
++    );
++    if (
++      matchedProject &&
++      isProjectInPrivateKeys(matchedProject, projects, primaryEnvironmentId, privateProjectKeys)
++    ) {
++      return false;
++    }
++  }
++
++  const target = resolveThreadRouteTarget(params);
++  if (target === null) return true;
++
++  const draft =
++    target.kind === "draft"
++      ? useComposerDraftStore.getState().getDraftSession(target.draftId)
++      : null;
++  const threadRef = resolveActiveThreadRouteRef(target, draft);
++
++  if (threadRef !== null) {
++    const thread = appAtomRegistry.get(environmentThreadShells.quietThreadShellAtom(threadRef));
++    if (thread === null) return false;
++    const project = appAtomRegistry.get(
++      environmentProjects.projectAtom(scopeProjectRef(thread.environmentId, thread.projectId)),
++    );
++    if (project === null) return false;
++    return !isProjectInPrivateKeys(project, projects, primaryEnvironmentId, privateProjectKeys);
++  }
++
++  if (target.kind === "draft") {
++    if (draft === null) return false;
++    if (privateProjectKeys.has(draft.logicalProjectKey)) return false;
++    const project = appAtomRegistry.get(
++      environmentProjects.projectAtom(scopeProjectRef(draft.environmentId, draft.projectId)),
++    );
++    if (project === null) return false;
++    return !isProjectInPrivateKeys(project, projects, primaryEnvironmentId, privateProjectKeys);
++  }
++
++  return true;
++}
++
+ /**
+  * Names the open thread and its project in the window title, or the app when none is open.
+  * Screen readers read it on Alt+Tab, so it can lead with the thread and what it's doing.
+@@ -156,9 +272,19 @@ function startDocumentTitle(router: AppRouter): void {
+   const readOnGuestPage = () => router.state.matches.some((match) => match.routeId === "/guest");
+   let openThreadRef = readOpenThreadRef(router);
+   let onGuestPage = readOnGuestPage();
++  let lastLocationHref = router.state.location.href;
++  let lastDraftProjectSig = readOpenDraftProjectSignature(router);
+   const write = async () => {
++    // Strip the stream-safe marker synchronously before any await so switching to a private
++    // profile/thread hides the window in Hyprland before the next paint.
++    const initialStreamSafe = !onGuestPage && isWindowStreamSafe(router);
++    if (!initialStreamSafe && document.title.endsWith(STREAM_SAFE_TITLE_MARKER)) {
++      document.title = applyStreamMarker(document.title, false);
++    }
++
+     if (!isClientSettingsHydrated() || getClientSettings().broadcastMode) {
+-      if (document.title !== APP_DISPLAY_NAME) document.title = APP_DISPLAY_NAME;
++      const nextTitle = applyStreamMarker(APP_DISPLAY_NAME, initialStreamSafe);
++      if (document.title !== nextTitle) document.title = nextTitle;
+       return;
+     }
+     const m = await getMessages();
+@@ -176,7 +302,7 @@ function startDocumentTitle(router: AppRouter): void {
+               scopeProjectRef(thread.environmentId, thread.projectId),
+             ),
+           );
+-    const title = resolveWindowTitle({
++    const baseTitle = resolveWindowTitle({
+       appDisplayName: resolveServerBackedAppDisplayName({
+         baseName: APP_BASE_NAME,
+         fallbackDisplayName: APP_DISPLAY_NAME,
+@@ -193,6 +319,7 @@ function startDocumentTitle(router: AppRouter): void {
+       }),
+       desktop: isElectron,
+     });
++    const title = applyStreamMarker(baseTitle, isWindowStreamSafe(router));
+     // Projects change whenever any project does; most changes leave the title alone.
+     if (document.title !== title) document.title = title;
+   };
+@@ -208,18 +335,24 @@ function startDocumentTitle(router: AppRouter): void {
+             write,
+           );
+   };
+-  // The draft store changes on every keystroke; only a new open thread matters here.
++  // The draft store changes on every keystroke; only a new open thread or route change matters here.
+   const updateOpenThread = () => {
+     const next = readOpenThreadRef(router);
+     const nextOnGuestPage = readOnGuestPage();
++    const nextLocationHref = router.state.location.href;
++    const nextDraftProjectSig = readOpenDraftProjectSignature(router);
+     if (
+       nextOnGuestPage === onGuestPage &&
++      nextLocationHref === lastLocationHref &&
++      nextDraftProjectSig === lastDraftProjectSig &&
+       (next && scopedThreadKey(next)) === (openThreadRef && scopedThreadKey(openThreadRef))
+     ) {
+       return;
+     }
+     openThreadRef = next;
+     onGuestPage = nextOnGuestPage;
++    lastLocationHref = nextLocationHref;
++    lastDraftProjectSig = nextDraftProjectSig;
+     watchOpenThread();
+     write();
+   };
+@@ -231,6 +364,7 @@ function startDocumentTitle(router: AppRouter): void {
+   onLocaleChange(write);
+   router.subscribe("onResolved", updateOpenThread);
+   useComposerDraftStore.subscribe(updateOpenThread);
++  useSidebarProfilesStore.subscribe(write);
+ }
+ 
+ /**
+diff --git a/apps/web/src/components/sidebar/SidebarProfileBar.tsx b/apps/web/src/components/sidebar/SidebarProfileBar.tsx
+index 230ee7956f..6027a98e0e 100644
+--- a/apps/web/src/components/sidebar/SidebarProfileBar.tsx
++++ b/apps/web/src/components/sidebar/SidebarProfileBar.tsx
+@@ -2,13 +2,22 @@ import { groupIconFallbacks } from "@t3tools/client-runtime/state/project-groupi
+ import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
+ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+ import { msg, useGT, useMessages } from "gt-react";
+-import { CheckIcon, LayersIcon, PlusIcon, Trash2Icon } from "lucide-react";
+-import { type ReactNode, useEffect, useRef, useState } from "react";
++import {
++  CheckIcon,
++  ChevronLeftIcon,
++  ChevronRightIcon,
++  EyeOffIcon,
++  LayersIcon,
++  PlusIcon,
++  Trash2Icon,
++} from "lucide-react";
++import { type DragEvent, type ReactNode, useEffect, useRef, useState } from "react";
+ import { createPortal } from "react-dom";
+ 
+ import { useStableCallback } from "~/hooks/useStableCallback";
+ import { cn, isMacPlatform } from "~/lib/utils";
+ import { PROJECT_ICON_COLORS, projectIconColorClassName } from "~/projectIconColors";
++import { registerCommands } from "~/shortcuts/dispatcher";
+ import { type SidebarProfile, useSidebarProfilesStore } from "~/sidebarProfilesStore";
+ import type { SidebarProjectSnapshot } from "~/sidebarProjectGrouping";
+ import { ProjectFavicon } from "../ProjectFavicon";
+@@ -202,8 +211,14 @@ export function SidebarProfileBar({
+   const activeProfileId = useSidebarProfilesStore((store) => store.activeProfileId);
+   const setActiveProfileId = useSidebarProfilesStore((store) => store.setActiveProfileId);
+   const createProfile = useSidebarProfilesStore((store) => store.createProfile);
++  const reorderProfile = useSidebarProfilesStore((store) => store.reorderProfile);
+   const [editing, setEditing] = useState<{ id: string; anchor: HTMLElement } | null>(null);
+-  const editingProfile = editing ? profiles.find((profile) => profile.id === editing.id) : null;
++  const [draggingId, setDraggingId] = useState<string | null>(null);
++  const [dragOverId, setDragOverId] = useState<string | null>(null);
++  const editingProfileIndex = editing
++    ? profiles.findIndex((profile) => profile.id === editing.id)
++    : -1;
++  const editingProfile = editingProfileIndex >= 0 ? profiles[editingProfileIndex] : null;
+   const rootRef = useRef<HTMLDivElement>(null);
+   const [hud, setHud] = useState<ProfileHud | null>(null);
+ 
+@@ -245,6 +260,35 @@ export function SidebarProfileBar({
+     if (next !== undefined) switchTo(next, direction);
+   });
+ 
++  // Ctrl+Shift+Q / Ctrl+Shift+E cycle profiles backward / forward (layout-independent via event.code).
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers global keyboard shortcuts for profile cycling
++  useEffect(() => {
++    return registerCommands(
++      {},
++      {
++        capture: true,
++        onKeyDown: (event) => {
++          if (event.isComposing) return false;
++          if (!event.ctrlKey || !event.shiftKey || event.altKey || event.metaKey) return false;
++          if (useSidebarProfilesStore.getState().profiles.length === 0) return false;
++          if (event.code === "KeyQ") {
++            event.preventDefault();
++            event.stopPropagation();
++            if (!event.repeat) step(-1);
++            return true;
++          }
++          if (event.code === "KeyE") {
++            event.preventDefault();
++            event.stopPropagation();
++            if (!event.repeat) step(1);
++            return true;
++          }
++          return false;
++        },
++      },
++    );
++  }, [step]);
++
+   // Two-finger horizontal swipes over the sidebar cycle through profiles, one per gesture.
+   // History swipe navigation skips the sidebar while this bar is mounted.
+   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to trackpad wheel events on the sidebar element
+@@ -342,24 +386,70 @@ export function SidebarProfileBar({
+           key={profile.id}
+           label={
+             <span className="flex flex-col gap-0.5">
+-              <span>{profile.name}</span>
++              <span className="flex items-center gap-1">
++                <span>{profile.name}</span>
++                {profile.hideOnStream ? (
++                  <EyeOffIcon className="size-3 text-muted-foreground" aria-hidden />
++                ) : null}
++              </span>
++              {profile.hideOnStream ? (
++                <span className="text-muted-foreground">{gt`Hidden on stream`}</span>
++              ) : null}
+               <BadgeSummary badge={badges.get(profile.id)} />
+               <span className="text-muted-foreground">
+-                {gt`Double-click or right-click to edit`}
++                {gt`Double-click or right-click to edit · Drag to reorder`}
+               </span>
+             </span>
+           }
+           ariaLabel={profile.name}
+           active={profile.id === activeProfileId}
+           badge={profile.id === activeProfileId ? undefined : badges.get(profile.id)}
+-          className={projectIconColorClassName(profile.color)}
++          className={cn(
++            projectIconColorClassName(profile.color),
++            draggingId === profile.id && "opacity-40",
++            dragOverId === profile.id && draggingId !== profile.id && "ring-2 ring-ring",
++          )}
+           tinted
++          draggable
++          onDragStart={(event) => {
++            setDraggingId(profile.id);
++            event.dataTransfer.effectAllowed = "move";
++            event.dataTransfer.setData("text/plain", profile.id);
++          }}
++          onDragOver={(event) => {
++            if (!draggingId || draggingId === profile.id) return;
++            event.preventDefault();
++            event.dataTransfer.dropEffect = "move";
++            if (dragOverId !== profile.id) setDragOverId(profile.id);
++          }}
++          onDragLeave={() => {
++            if (dragOverId === profile.id) setDragOverId(null);
++          }}
++          onDrop={(event) => {
++            event.preventDefault();
++            const sourceId = draggingId ?? event.dataTransfer.getData("text/plain");
++            if (sourceId && sourceId !== profile.id) reorderProfile(sourceId, profile.id);
++            setDraggingId(null);
++            setDragOverId(null);
++          }}
++          onDragEnd={() => {
++            setDraggingId(null);
++            setDragOverId(null);
++          }}
+           onClick={() => switchTo(profile)}
+           onEdit={(anchor) => openEditor(profile.id, anchor)}
+         >
+           <span className="text-2xs leading-none font-semibold">
+             {profileInitial(profile.name)}
+           </span>
++          {profile.hideOnStream ? (
++            <span
++              aria-hidden
++              className="pointer-events-none absolute -right-0.5 -bottom-0.5 grid size-3 place-items-center rounded-full bg-sidebar text-muted-foreground"
++            >
++              <EyeOffIcon className="size-2" strokeWidth={2.5} />
++            </span>
++          ) : null}
+         </ProfileChip>
+       ))}
+       <ProfileChip
+@@ -387,6 +477,8 @@ export function SidebarProfileBar({
+             <ProfileEditor
+               key={editingProfile.id}
+               profile={editingProfile}
++              profileIndex={editingProfileIndex}
++              profileCount={profiles.length}
+               isActive={editingProfile.id === activeProfileId}
+               scopeGroups={scopeGroups}
+               onSetProjectScopeKeys={onSetProjectScopeKeys}
+@@ -431,6 +523,9 @@ function ProfileSwitchHud({ hud }: { readonly hud: ProfileHud }) {
+           )}
+         </span>
+         {hud.name}
++        {hud.profile?.hideOnStream ? (
++          <EyeOffIcon className="size-3.5 text-muted-foreground" aria-hidden />
++        ) : null}
+       </div>
+     </div>
+   );
+@@ -455,6 +550,12 @@ function ProfileChip(props: {
+   readonly active: boolean;
+   readonly tinted?: boolean;
+   readonly className?: string;
++  readonly draggable?: boolean;
++  readonly onDragStart?: (event: DragEvent<HTMLButtonElement>) => void;
++  readonly onDragOver?: (event: DragEvent<HTMLButtonElement>) => void;
++  readonly onDragLeave?: (event: DragEvent<HTMLButtonElement>) => void;
++  readonly onDrop?: (event: DragEvent<HTMLButtonElement>) => void;
++  readonly onDragEnd?: (event: DragEvent<HTMLButtonElement>) => void;
+   readonly children: ReactNode;
+   readonly onClick: (anchor: HTMLElement) => void;
+   readonly onEdit?: (anchor: HTMLElement) => void;
+@@ -469,6 +570,12 @@ function ProfileChip(props: {
+           type="button"
+           aria-label={ariaLabel}
+           aria-pressed={props.active}
++          draggable={props.draggable}
++          onDragStart={props.onDragStart}
++          onDragOver={props.onDragOver}
++          onDragLeave={props.onDragLeave}
++          onDrop={props.onDrop}
++          onDragEnd={props.onDragEnd}
+           onClick={(event) => props.onClick(event.currentTarget)}
+           onDoubleClick={props.onEdit ? (event) => props.onEdit?.(event.currentTarget) : undefined}
+           onContextMenu={
+@@ -510,6 +617,8 @@ function ProfileChip(props: {
+ 
+ function ProfileEditor(props: {
+   readonly profile: SidebarProfile;
++  readonly profileIndex: number;
++  readonly profileCount: number;
+   readonly isActive: boolean;
+   readonly scopeGroups: readonly SidebarProjectSnapshot[];
+   readonly onSetProjectScopeKeys: (keys: readonly string[]) => void;
+@@ -519,6 +628,7 @@ function ProfileEditor(props: {
+   const messages = useMessages();
+   const updateProfile = useSidebarProfilesStore((store) => store.updateProfile);
+   const deleteProfile = useSidebarProfilesStore((store) => store.deleteProfile);
++  const moveProfile = useSidebarProfilesStore((store) => store.moveProfile);
+   const { profile } = props;
+   const [name, setName] = useState(profile.name);
+ 
+@@ -572,6 +682,19 @@ function ProfileEditor(props: {
+           </button>
+         ))}
+       </div>
++      <button
++        type="button"
++        role="checkbox"
++        aria-checked={profile.hideOnStream}
++        onClick={() => updateProfile(profile.id, { hideOnStream: !profile.hideOnStream })}
++        className="-mx-1 flex min-h-7 items-center gap-2 rounded-md px-1 text-left text-sm outline-none hover:bg-accent focus-visible:bg-accent"
++      >
++        <EyeOffIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
++        <span className="min-w-0 flex-1 truncate">{gt`Hide on stream`}</span>
++        <CheckIcon
++          className={cn("size-3.5 shrink-0", profile.hideOnStream ? "opacity-100" : "opacity-0")}
++        />
++      </button>
+       <div className="flex flex-col gap-1">
+         <span className="text-xs text-muted-foreground">
+           {profile.projectKeys.length === 0 ? gt`Projects (none yet)` : gt`Projects`}
+@@ -602,7 +725,7 @@ function ProfileEditor(props: {
+           })}
+         </div>
+       </div>
+-      <div className="flex items-center justify-between">
++      <div className="flex items-center justify-between gap-2">
+         <Button
+           size="sm"
+           variant="ghost-destructive"
+@@ -615,9 +738,33 @@ function ProfileEditor(props: {
+           <Trash2Icon />
+           {gt`Delete`}
+         </Button>
+-        <Button size="sm" variant="outline" onClick={props.onDone}>
+-          {gt`Done`}
+-        </Button>
++        <div className="flex items-center gap-1">
++          {props.profileCount > 1 ? (
++            <>
++              <Button
++                size="icon-sm"
++                variant="outline"
++                aria-label={gt`Move left`}
++                disabled={props.profileIndex <= 0}
++                onClick={() => moveProfile(profile.id, -1)}
++              >
++                <ChevronLeftIcon className="size-3.5" />
++              </Button>
++              <Button
++                size="icon-sm"
++                variant="outline"
++                aria-label={gt`Move right`}
++                disabled={props.profileIndex >= props.profileCount - 1}
++                onClick={() => moveProfile(profile.id, 1)}
++              >
++                <ChevronRightIcon className="size-3.5" />
++              </Button>
++            </>
++          ) : null}
++          <Button size="sm" variant="outline" onClick={props.onDone}>
++            {gt`Done`}
++          </Button>
++        </div>
+       </div>
+     </div>
+   );
+diff --git a/apps/web/src/sidebarProfilesStore.ts b/apps/web/src/sidebarProfilesStore.ts
+index 5b033324f5..2c867d7dcd 100644
+--- a/apps/web/src/sidebarProfilesStore.ts
++++ b/apps/web/src/sidebarProfilesStore.ts
+@@ -3,6 +3,8 @@ import { create } from "zustand";
+ 
+ import { PROJECT_ICON_COLORS } from "./projectIconColors";
+ 
++export const STREAM_SAFE_TITLE_MARKER = " [t3-stream:ok]";
++
+ /**
+  * Browser-style sidebar profiles. A profile is a named, colored set of project scope keys;
+  * switching profiles sets the sidebar's project scope. Stored per browser like the scope itself.
+@@ -12,6 +14,7 @@ export interface SidebarProfile {
+   readonly name: string;
+   readonly color: ProjectIconColor;
+   readonly projectKeys: readonly string[];
++  readonly hideOnStream: boolean;
+ }
+ 
+ interface PersistedProfiles {
+@@ -23,9 +26,11 @@ interface SidebarProfilesStore extends PersistedProfiles {
+   readonly createProfile: (projectKeys: readonly string[]) => SidebarProfile;
+   readonly updateProfile: (
+     id: string,
+-    patch: Partial<Pick<SidebarProfile, "name" | "color" | "projectKeys">>,
++    patch: Partial<Pick<SidebarProfile, "name" | "color" | "projectKeys" | "hideOnStream">>,
+   ) => void;
+   readonly deleteProfile: (id: string) => void;
++  readonly moveProfile: (id: string, direction: -1 | 1) => void;
++  readonly reorderProfile: (fromId: string, toId: string) => void;
+   readonly setActiveProfileId: (id: string | null) => void;
+ }
+ 
+@@ -51,6 +56,7 @@ function readPersisted(): PersistedProfiles {
+           projectKeys: Array.isArray(entry.projectKeys)
+             ? entry.projectKeys.filter((key: unknown): key is string => typeof key === "string")
+             : [],
++          hideOnStream: entry.hideOnStream === true,
+         } satisfies SidebarProfile,
+       ];
+     });
+@@ -94,6 +100,7 @@ export const useSidebarProfilesStore = create<SidebarProfilesStore>((set, get) =
+         name: `Profile ${number}`,
+         color: NEW_PROFILE_COLORS[profiles.length % NEW_PROFILE_COLORS.length] ?? "blue",
+         projectKeys: [...projectKeys],
++        hideOnStream: false,
+       };
+       commit({ profiles: [...profiles, profile], activeProfileId: profile.id });
+       return profile;
+@@ -107,6 +114,7 @@ export const useSidebarProfilesStore = create<SidebarProfilesStore>((set, get) =
+         if (
+           updated.name === profile.name &&
+           updated.color === profile.color &&
++          updated.hideOnStream === profile.hideOnStream &&
+           sameKeys(updated.projectKeys, profile.projectKeys)
+         ) {
+           return profile;
+@@ -123,6 +131,29 @@ export const useSidebarProfilesStore = create<SidebarProfilesStore>((set, get) =
+         activeProfileId: activeProfileId === id ? null : activeProfileId,
+       });
+     },
++    moveProfile: (id, direction) => {
++      const { profiles, activeProfileId } = get();
++      const index = profiles.findIndex((profile) => profile.id === id);
++      const targetIndex = index + direction;
++      if (index === -1 || targetIndex < 0 || targetIndex >= profiles.length) return;
++      const next = [...profiles];
++      const [moved] = next.splice(index, 1);
++      if (!moved) return;
++      next.splice(targetIndex, 0, moved);
++      commit({ profiles: next, activeProfileId });
++    },
++    reorderProfile: (fromId, toId) => {
++      if (fromId === toId) return;
++      const { profiles, activeProfileId } = get();
++      const fromIndex = profiles.findIndex((profile) => profile.id === fromId);
++      const toIndex = profiles.findIndex((profile) => profile.id === toId);
++      if (fromIndex === -1 || toIndex === -1) return;
++      const next = [...profiles];
++      const [moved] = next.splice(fromIndex, 1);
++      if (!moved) return;
++      next.splice(toIndex, 0, moved);
++      commit({ profiles: next, activeProfileId });
++    },
+     setActiveProfileId: (id) => {
+       const { profiles, activeProfileId } = get();
+       if (id === activeProfileId) return;
+-- 
+2.56.1
+

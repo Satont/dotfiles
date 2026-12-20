@@ -1,0 +1,965 @@
+From 517dac0f1c099c940b04e134355565e2c65c0718 Mon Sep 17 00:00:00 2001
+From: Alexandre Joly <alexandre.joly36@gmail.com>
+Date: Sun, 20 Dec 2026 03:30:00 +0100
+Subject: [PATCH] Merge tag 'v0.1.17' into sidebar-profiles-0.1.17
+
+# Conflicts:
+#	apps/web/src/components/Sidebar.tsx
+---
+ .../src/components/HistorySwipeNavigation.tsx |   3 +-
+ apps/web/src/components/Sidebar.tsx           |  84 ++-
+ .../components/sidebar/SidebarProfileBar.tsx  | 624 ++++++++++++++++++
+ apps/web/src/sidebarProfilesStore.ts          | 132 ++++
+ 4 files changed, 834 insertions(+), 9 deletions(-)
+ create mode 100644 apps/web/src/components/sidebar/SidebarProfileBar.tsx
+ create mode 100644 apps/web/src/sidebarProfilesStore.ts
+
+diff --git a/apps/web/src/components/HistorySwipeNavigation.tsx b/apps/web/src/components/HistorySwipeNavigation.tsx
+index 537cdcd57a..da5ea70f5c 100644
+--- a/apps/web/src/components/HistorySwipeNavigation.tsx
++++ b/apps/web/src/components/HistorySwipeNavigation.tsx
+@@ -73,7 +73,8 @@ function lockSwipeAxis(
+       (node) =>
+         node instanceof Element &&
+         node.matches(
+-          '[role="dialog"], [role="alertdialog"], [data-preview-panel-mode], [data-preview-viewport], [data-server-browser-surface]',
++          // The sidebar's profile bar turns horizontal swipes over the sidebar into profile switches.
++          '[role="dialog"], [role="alertdialog"], [data-preview-panel-mode], [data-preview-viewport], [data-server-browser-surface], [data-slot="sidebar"]:has([data-sidebar-profile-bar])',
+         ),
+     )
+   ) {
+diff --git a/apps/web/src/components/Sidebar.tsx b/apps/web/src/components/Sidebar.tsx
+index 86f2d196f6..bd573ed81c 100644
+--- a/apps/web/src/components/Sidebar.tsx
++++ b/apps/web/src/components/Sidebar.tsx
+@@ -202,6 +202,7 @@ import {
+ import { closeThreadPopout, isThreadPoppedOut, threadPopoutsSupported } from "../threadPopoutStore";
+ import { popOutThread } from "../threadPopoutActions";
+ import {
++  resolveThreadLastVisitedAt,
+   applySidebarThreadDrop,
+   groupSidebarThreadsByProject,
+   sidebarFolderExpansionKeys,
+@@ -273,6 +274,12 @@ import { onNavigationBlocked } from "../lib/navigationBlockers";
+ import { restoreFocusOnThreadReenter } from "../lib/terminalFocus";
+ import { SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
+ import { SidebarProjectScopeMenu } from "./sidebar/SidebarProjectScopeMenu";
++import {
++  type ProfileBadge,
++  resolveProfileBadges,
++  SidebarProfileBar,
++} from "./sidebar/SidebarProfileBar";
++import { useSidebarProfilesStore } from "../sidebarProfilesStore";
+ import {
+   composerDraftHasUserContent,
+   DraftId,
+@@ -1011,6 +1018,10 @@ function readRouteThreadKey(router: AnyRouter): string | null {
+   return ref === null ? null : scopedThreadKey(ref);
+ }
+ 
++// An empty profile scopes the sidebar to no projects, unlike an empty scope, which means all.
++const NO_PROJECT_KEYS: ReadonlySet<string> = new Set();
++const EMPTY_PROFILE_BADGES: ReadonlyMap<string | null, ProfileBadge> = new Map();
++
+ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReveal }) {
+   const gt = useGT();
+   const messages = useMessages();
+@@ -1132,6 +1143,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+   const environmentMachineById = useEnvironmentMachines();
+   const projectGroupsRef = useRef(projectGroups);
+   const persistedProjectScopeKeys = useUiStateStore((store) => store.sidebarProjectScopeKeys);
++  const activeProfile = useSidebarProfilesStore(
++    (store) => store.profiles.find((profile) => profile.id === store.activeProfileId) ?? null,
++  );
++  const sidebarProfiles = useSidebarProfilesStore((store) => store.profiles);
++  const threadLastVisitedAtById = useUiStateStore((store) => store.threadLastVisitedAtById);
+   const setPersistedProjectScopeKeys = useUiStateStore((store) => store.setSidebarProjectScopeKeys);
+   const allProjectSnapshotsReady = useAllEnvironmentProjectSnapshotsReady();
+   const allProjectConfigsReady = useAtomValue(environmentProjects.projectConfigsReadyAtom);
+@@ -1212,11 +1228,21 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+ 
+   // A selection made under one scope can hold threads the next scope hides.
+   // The viewport outlives the scope and does not anchor, so a new list starts at the top.
+-  const setProjectScopeKeys = useStableCallback((keys: readonly string[]) => {
++  const applyProjectScopeKeys = useStableCallback((keys: readonly string[]) => {
+     clearSelection();
+     setPersistedProjectScopeKeys(keys);
+     scrollSidebarToTop(sidebarContentRef.current);
+   });
++  const setProjectScopeKeys = useStableCallback((keys: readonly string[]) => {
++    applyProjectScopeKeys(keys);
++    // The active profile follows scope changes made from the project menu. Picking
++    // "All projects" leaves the profile instead of emptying it.
++    const profiles = useSidebarProfilesStore.getState();
++    if (profiles.activeProfileId !== null) {
++      if (keys.length === 0) profiles.setActiveProfileId(null);
++      else profiles.updateProfile(profiles.activeProfileId, { projectKeys: keys });
++    }
++  });
+   // A scope whose project is gone reads as all projects once every snapshot has
+   // loaded. The stored keys are left alone, so the scope returns with its project.
+   // An archived project's scope reads as all projects, matching the menu.
+@@ -1324,6 +1350,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+     if (!revealWidensScope) return;
+     clearSelection();
+     setPersistedProjectScopeKeys([]);
++    // Opening a thread outside the profile widens to all projects, so the profile is left too.
++    useSidebarProfilesStore.getState().setActiveProfileId(null);
+   }, [clearSelection, revealWidensScope, setPersistedProjectScopeKeys]);
+   const revealActiveRow = useActiveRowReveal(routeReveal, routeRevealKey, routeKeyInPlace);
+   const [departingThreadKey, setDepartingThreadKey] = useState<string | null>(null);
+@@ -1337,7 +1365,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+   const rowLayout = resolveSidebarRowLayout(storedRowLayout);
+   const scopedProjectGroups = revealWidensScope ? [] : chosenProjectGroups;
+   const scopedProjectRefs = scopedProjectGroups.flatMap((project) => project.memberProjectRefs);
+-  const scopedProjectKeys = revealWidensScope ? null : chosenScopeProjectKeys;
++  const emptyProfileActive =
++    activeProfile !== null && activeProfile.projectKeys.length === 0 && !revealWidensScope;
++  const scopedProjectKeys = emptyProfileActive
++    ? NO_PROJECT_KEYS
++    : revealWidensScope
++      ? null
++      : chosenScopeProjectKeys;
+   const searchEnvironmentLabels =
+     environmentLabelById.size > 1
+       ? Object.fromEntries(
+@@ -1500,13 +1534,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+     routeRowThreadKey,
+     departingThreadKey,
+     folderGroups: boringSidebarEnabled
+-      ? scopedProjectGroups.length === 0
+-        ? // An archived project keeps a folder for its active threads, below the rest.
+-          [...scopeGroups, ...projectGroups.filter((project) => project.archived)]
+-        : scopedProjectGroups
++      ? emptyProfileActive
++        ? []
++        : scopedProjectGroups.length === 0
++          ? // An archived project keeps a folder for its active threads, below the rest.
++            [...scopeGroups, ...projectGroups.filter((project) => project.archived)]
++          : scopedProjectGroups
+       : null,
++    // A profile lists only projects with threads to show, like "All projects" does.
+     keepEmptyFolders: (group) =>
+-      scopedProjectGroups.length > 0 || (group.pinned && !group.archived),
++      (activeProfile === null && scopedProjectGroups.length > 0) ||
++      (group.pinned && !group.archived),
+   });
+ 
+   const setThreadGroups = useSetThreadGroups();
+@@ -3967,7 +4005,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+           {/* A scope can hide every active thread; say so even when its project still has settled ones. */}
+           {showEmptyState ? (
+             <div className="flex flex-col items-center gap-2 px-2 py-6 text-center text-xs text-muted-foreground/60">
+-              {projects.length === 0 ? (
++              {emptyProfileActive && projects.length > 0 ? (
++                <>
++                  <span>{gt`No projects in ${{ profile: activeProfile.name }} yet`}</span>
++                  <span>
++                    <T>Right-click its icon below to add some</T>
++                  </span>
++                </>
++              ) : projects.length === 0 ? (
+                 <>
+                   <span>
+                     <T>No projects yet</T>
+@@ -4515,6 +4560,29 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+           ) : null}
+         </SidebarGroup>
+       </SidebarContent>
++      {projectGroups.length > 0 ? (
++        <SidebarProfileBar
++          scopeGroups={scopeGroups}
++          badges={
++            sidebarProfiles.length === 0
++              ? EMPTY_PROFILE_BADGES
++              : resolveProfileBadges({
++                  profiles: sidebarProfiles,
++                  projectGroups,
++                  threads,
++                  // Subagent threads report through their parent row.
++                  isListed: (thread) => !delegatedUnderParent.has(threadShellKey(thread)),
++                  lastVisitedAt: (thread) =>
++                    resolveThreadLastVisitedAt(
++                      thread.lastVisitedAt,
++                      threadLastVisitedAtById[threadShellKey(thread)],
++                    ),
++                })
++          }
++          projectScopeKeys={projectScopeKeys}
++          onSetProjectScopeKeys={applyProjectScopeKeys}
++        />
++      ) : null}
+       <SidebarChromeFooter isElectron={isElectron} />
+     </SidebarFolderDrop>
+   );
+diff --git a/apps/web/src/components/sidebar/SidebarProfileBar.tsx b/apps/web/src/components/sidebar/SidebarProfileBar.tsx
+new file mode 100644
+index 0000000000..230ee7956f
+--- /dev/null
++++ b/apps/web/src/components/sidebar/SidebarProfileBar.tsx
+@@ -0,0 +1,624 @@
++import { groupIconFallbacks } from "@t3tools/client-runtime/state/project-grouping";
++import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
++import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
++import { msg, useGT, useMessages } from "gt-react";
++import { CheckIcon, LayersIcon, PlusIcon, Trash2Icon } from "lucide-react";
++import { type ReactNode, useEffect, useRef, useState } from "react";
++import { createPortal } from "react-dom";
++
++import { useStableCallback } from "~/hooks/useStableCallback";
++import { cn, isMacPlatform } from "~/lib/utils";
++import { PROJECT_ICON_COLORS, projectIconColorClassName } from "~/projectIconColors";
++import { type SidebarProfile, useSidebarProfilesStore } from "~/sidebarProfilesStore";
++import type { SidebarProjectSnapshot } from "~/sidebarProjectGrouping";
++import { ProjectFavicon } from "../ProjectFavicon";
++import { resolveThreadStatusPill } from "../Sidebar.logic";
++import { Button } from "../ui/button";
++import { Input } from "../ui/input";
++import { Popover, PopoverPopup } from "../ui/popover";
++import { SharedTooltipTrigger } from "../ui/shared-tooltip";
++
++const profileInitialSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
++
++function profileInitial(name: string) {
++  const first = profileInitialSegmenter.segment(name.trim()).containing(0);
++  return first ? first.segment.toLocaleUpperCase() : "?";
++}
++
++// Horizontal travel that switches profile, and vertical travel that marks the gesture as a scroll.
++const SWIPE_SWITCH_DISTANCE = 60;
++const SWIPE_SCROLL_LOCK_DISTANCE = 30;
++// A gap this long between wheel events ends the gesture, momentum included.
++const SWIPE_IDLE_MS = 180;
++const HUD_VISIBLE_MS = 550;
++const HUD_FADE_MS = 200;
++
++// Stack motion: the list follows the fingers a little, then the next profile's list slides in
++// from the other side, growing as if dealt from a stack. Transforms only, no React renders.
++const DRAG_MAX_OFFSET = 18;
++const DRAG_MIN_SCALE = 0.985;
++const DEAL_OFFSET = 28;
++const DEAL_SCALE = 0.96;
++const DEAL_MS = 260;
++const SETTLE_MS = 160;
++const STACK_EASING = "cubic-bezier(0.2, 0.8, 0.2, 1)";
++
++function prefersReducedMotion() {
++  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
++}
++
++function sidebarListOf(root: HTMLElement | null) {
++  return (
++    root
++      ?.closest('[data-slot="sidebar"]')
++      ?.querySelector<HTMLElement>('[data-sidebar="content"]') ?? null
++  );
++}
++
++/** Moves the list with the swipe: `progress` runs from -1 to 1 toward a switch. */
++function dragList(list: HTMLElement, progress: number) {
++  const clamped = Math.max(-1, Math.min(1, progress));
++  const scale = 1 - (1 - DRAG_MIN_SCALE) * Math.abs(clamped);
++  list.style.transform = `translateX(${-clamped * DRAG_MAX_OFFSET}px) scale(${scale})`;
++  list.style.opacity = String(1 - 0.2 * Math.abs(clamped));
++}
++
++/** Returns a dragged list to rest when the swipe falls short. */
++function settleList(list: HTMLElement) {
++  if (!list.style.transform) return;
++  const from = { transform: list.style.transform, opacity: list.style.opacity };
++  list.style.transform = "";
++  list.style.opacity = "";
++  list.animate([from, { transform: "none", opacity: 1 }], {
++    duration: SETTLE_MS,
++    easing: STACK_EASING,
++  });
++}
++
++/** Slides the new profile's list in from the side the swipe came from. */
++function dealList(list: HTMLElement, direction: 1 | -1) {
++  list.style.transform = "";
++  list.style.opacity = "";
++  if (prefersReducedMotion()) return;
++  list.animate(
++    [
++      {
++        transform: `translateX(${direction * DEAL_OFFSET}px) scale(${DEAL_SCALE})`,
++        opacity: 0.35,
++      },
++      { transform: "none", opacity: 1 },
++    ],
++    { duration: DEAL_MS, easing: STACK_EASING },
++  );
++}
++
++export interface ProfileBadge {
++  readonly dotClass: string;
++  readonly pulse: boolean;
++  readonly attention: number;
++  readonly failed: number;
++  readonly done: number;
++  readonly working: number;
++}
++
++type BadgeKind = "attention" | "failed" | "done" | "working";
++const BADGE_KIND_BY_LABEL = new Map<string, BadgeKind>([
++  [msg("Pending Approval"), "attention"],
++  [msg("Awaiting Input"), "attention"],
++  [msg("Guest Request"), "attention"],
++  [msg("Failed"), "failed"],
++  [msg("Plan Ready"), "done"],
++  [msg("Completed"), "done"],
++  [msg("Working"), "working"],
++]);
++const BADGE_RANK: Record<BadgeKind, number> = { attention: 4, failed: 3, done: 2, working: 1 };
++
++/**
++ * Rolls the thread rows' status up per profile, keyed by profile id (null for All projects).
++ * The badge takes the most urgent status: needs you, then failed, then done, then working.
++ */
++export function resolveProfileBadges(input: {
++  readonly profiles: readonly SidebarProfile[];
++  readonly projectGroups: readonly SidebarProjectSnapshot[];
++  readonly threads: readonly EnvironmentThreadShell[];
++  readonly isListed: (thread: EnvironmentThreadShell) => boolean;
++  readonly lastVisitedAt: (thread: EnvironmentThreadShell) => string | null | undefined;
++}): ReadonlyMap<string | null, ProfileBadge> {
++  const groupKeyByProject = new Map<string, string>();
++  for (const group of input.projectGroups) {
++    for (const ref of group.memberProjectRefs) {
++      groupKeyByProject.set(`${ref.environmentId}:${ref.projectId}`, group.projectKey);
++    }
++  }
++  const tallies = new Map<
++    string | null,
++    { best: BadgeKind | null; dotClass: string; pulse: boolean } & Record<BadgeKind, number>
++  >();
++  const add = (key: string | null, kind: BadgeKind, pill: { dotClass: string; pulse: boolean }) => {
++    const tally = tallies.get(key) ?? {
++      best: null,
++      dotClass: "",
++      pulse: false,
++      attention: 0,
++      failed: 0,
++      done: 0,
++      working: 0,
++    };
++    tally[kind] += 1;
++    if (tally.best === null || BADGE_RANK[kind] > BADGE_RANK[tally.best]) {
++      tally.best = kind;
++      tally.dotClass = pill.dotClass;
++      tally.pulse = pill.pulse;
++    }
++    tallies.set(key, tally);
++  };
++  const now = new Date().toISOString();
++  for (const thread of input.threads) {
++    if (thread.archivedAt !== null || !input.isListed(thread)) continue;
++    if (effectiveSnoozed(thread, { now })) continue;
++    const pill = resolveThreadStatusPill({
++      thread: { ...thread, lastVisitedAt: input.lastVisitedAt(thread) },
++    });
++    const kind = pill ? BADGE_KIND_BY_LABEL.get(pill.label) : undefined;
++    if (!pill || !kind) continue;
++    add(null, kind, pill);
++    const groupKey = groupKeyByProject.get(`${thread.environmentId}:${thread.projectId}`);
++    if (groupKey === undefined) continue;
++    for (const profile of input.profiles) {
++      if (profile.projectKeys.includes(groupKey)) add(profile.id, kind, pill);
++    }
++  }
++  return new Map([...tallies].map(([key, { best: _best, ...badge }]) => [key, badge] as const));
++}
++
++type ProfileHud = {
++  readonly key: number;
++  readonly name: string;
++  readonly profile: SidebarProfile | null;
++  readonly rect: { left: number; top: number; width: number; height: number };
++  readonly leaving: boolean;
++};
++
++export interface SidebarProfileBarProps {
++  readonly scopeGroups: readonly SidebarProjectSnapshot[];
++  readonly badges: ReadonlyMap<string | null, ProfileBadge>;
++  readonly projectScopeKeys: readonly string[];
++  readonly onSetProjectScopeKeys: (keys: readonly string[]) => void;
++}
++
++/**
++ * Browser-style profile switcher pinned to the bottom of the sidebar. Each profile remembers a
++ * set of projects; switching sets the sidebar's project scope. Double-click or right-click a
++ * profile to edit it.
++ */
++export function SidebarProfileBar({
++  scopeGroups,
++  badges,
++  projectScopeKeys,
++  onSetProjectScopeKeys,
++}: SidebarProfileBarProps) {
++  const gt = useGT();
++  const profiles = useSidebarProfilesStore((store) => store.profiles);
++  const activeProfileId = useSidebarProfilesStore((store) => store.activeProfileId);
++  const setActiveProfileId = useSidebarProfilesStore((store) => store.setActiveProfileId);
++  const createProfile = useSidebarProfilesStore((store) => store.createProfile);
++  const [editing, setEditing] = useState<{ id: string; anchor: HTMLElement } | null>(null);
++  const editingProfile = editing ? profiles.find((profile) => profile.id === editing.id) : null;
++  const rootRef = useRef<HTMLDivElement>(null);
++  const [hud, setHud] = useState<ProfileHud | null>(null);
++
++  const showHud = (profile: SidebarProfile | null) => {
++    const sidebar = rootRef.current?.closest('[data-slot="sidebar"]');
++    if (!sidebar) return;
++    const { left, top, width, height } = sidebar.getBoundingClientRect();
++    setHud((current) => ({
++      key: (current?.key ?? 0) + 1,
++      name: profile?.name ?? gt`All projects`,
++      profile,
++      rect: { left, top, width, height },
++      leaving: false,
++    }));
++  };
++
++  const profileIndex = (id: string | null) =>
++    id === null ? 0 : profiles.findIndex((profile) => profile.id === id) + 1;
++
++  // Clicks deal from the side of the chip picked; swipes pass the swipe's direction.
++  const switchTo = (profile: SidebarProfile | null, direction?: 1 | -1) => {
++    const id = profile?.id ?? null;
++    if (id === activeProfileId) return;
++    setActiveProfileId(id);
++    onSetProjectScopeKeys(profile?.projectKeys ?? []);
++    showHud(profile);
++    const list = sidebarListOf(rootRef.current);
++    if (list) {
++      dealList(list, direction ?? (profileIndex(id) > profileIndex(activeProfileId) ? 1 : -1));
++    }
++  };
++
++  // The wheel listener lives for the sidebar's lifetime; it steps with the latest profiles.
++  const step = useStableCallback((direction: 1 | -1) => {
++    const order = [null, ...profiles];
++    const index = order.findIndex((profile) => (profile?.id ?? null) === activeProfileId);
++    // Wraps around: past the last profile comes "All projects", and before it the last profile.
++    const next = order[(index + direction + order.length) % order.length];
++    if (next !== undefined) switchTo(next, direction);
++  });
++
++  // Two-finger horizontal swipes over the sidebar cycle through profiles, one per gesture.
++  // History swipe navigation skips the sidebar while this bar is mounted.
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to trackpad wheel events on the sidebar element
++  useEffect(() => {
++    if (!isMacPlatform(navigator.platform)) return;
++    const sidebar = rootRef.current?.closest<HTMLElement>('[data-slot="sidebar"]');
++    if (!sidebar) return;
++    let sumX = 0;
++    let sumY = 0;
++    let done = false;
++    let idleTimer: number | undefined;
++    const animate = !prefersReducedMotion();
++    const reset = () => {
++      const list = sidebarListOf(sidebar);
++      if (list && !done) settleList(list);
++      sumX = 0;
++      sumY = 0;
++      done = false;
++    };
++    // A new swipe can start while the last one's momentum is still streaming wheel events, so
++    // the idle gap alone would swallow it. The desktop app reports when fingers touch down.
++    const unsubscribeScrollBegin = window.desktopBridge?.onTrackpadScrollBegin(() => {
++      window.clearTimeout(idleTimer);
++      reset();
++    });
++    const onWheel = (event: WheelEvent) => {
++      if (event.ctrlKey || event.shiftKey || event.deltaMode !== WheelEvent.DOM_DELTA_PIXEL) return;
++      window.clearTimeout(idleTimer);
++      idleTimer = window.setTimeout(reset, SWIPE_IDLE_MS);
++      if (done) return;
++      sumX += event.deltaX;
++      sumY += event.deltaY;
++      if (Math.abs(sumX) < 2 * Math.abs(sumY)) {
++        if (Math.abs(sumY) >= SWIPE_SCROLL_LOCK_DISTANCE) {
++          const list = sidebarListOf(sidebar);
++          if (list) settleList(list);
++          done = true;
++        }
++        return;
++      }
++      if (animate && Math.abs(sumX) < SWIPE_SWITCH_DISTANCE) {
++        const list = sidebarListOf(sidebar);
++        if (list) dragList(list, sumX / SWIPE_SWITCH_DISTANCE);
++      }
++      if (Math.abs(sumX) >= SWIPE_SWITCH_DISTANCE) {
++        done = true;
++        // Fingers moving left scroll right: go to the next profile, like turning a page.
++        step(sumX > 0 ? 1 : -1);
++      }
++    };
++    sidebar.addEventListener("wheel", onWheel, { passive: true });
++    return () => {
++      window.clearTimeout(idleTimer);
++      unsubscribeScrollBegin?.();
++      sidebar.removeEventListener("wheel", onWheel);
++    };
++  }, [step]);
++
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- times the profile name overlay's fade and removal
++  useEffect(() => {
++    if (hud === null) return;
++    const timer = window.setTimeout(
++      () =>
++        hud.leaving
++          ? setHud((current) => (current?.key === hud.key ? null : current))
++          : setHud((current) =>
++              current?.key === hud.key ? { ...current, leaving: true } : current,
++            ),
++      hud.leaving ? HUD_FADE_MS : HUD_VISIBLE_MS,
++    );
++    return () => window.clearTimeout(timer);
++  }, [hud]);
++
++  const openEditor = (id: string, anchor: HTMLElement) => setEditing({ id, anchor });
++
++  return (
++    <div
++      ref={rootRef}
++      data-sidebar-profile-bar
++      // Lines up with the sidebar rows and footer, which pad by the same inset.
++      style={{ paddingInline: "var(--sidebar-content-inset)" }}
++      className="flex shrink-0 items-center gap-1 overflow-x-auto pt-1.5 pb-0.5 [scrollbar-width:none]"
++    >
++      <ProfileChip
++        label={gt`All projects`}
++        active={activeProfileId === null}
++        badge={activeProfileId === null ? undefined : badges.get(null)}
++        className="text-muted-foreground"
++        onClick={() => switchTo(null)}
++      >
++        <LayersIcon className="size-3.5" />
++      </ProfileChip>
++      {profiles.map((profile) => (
++        <ProfileChip
++          key={profile.id}
++          label={
++            <span className="flex flex-col gap-0.5">
++              <span>{profile.name}</span>
++              <BadgeSummary badge={badges.get(profile.id)} />
++              <span className="text-muted-foreground">
++                {gt`Double-click or right-click to edit`}
++              </span>
++            </span>
++          }
++          ariaLabel={profile.name}
++          active={profile.id === activeProfileId}
++          badge={profile.id === activeProfileId ? undefined : badges.get(profile.id)}
++          className={projectIconColorClassName(profile.color)}
++          tinted
++          onClick={() => switchTo(profile)}
++          onEdit={(anchor) => openEditor(profile.id, anchor)}
++        >
++          <span className="text-2xs leading-none font-semibold">
++            {profileInitial(profile.name)}
++          </span>
++        </ProfileChip>
++      ))}
++      <ProfileChip
++        label={gt`New profile`}
++        active={false}
++        className="text-muted-foreground"
++        onClick={(anchor) => {
++          // Starting from "All projects" with a filter applied turns that filter into the profile.
++          const profile = createProfile(activeProfileId === null ? projectScopeKeys : []);
++          onSetProjectScopeKeys(profile.projectKeys);
++          showHud(profile);
++          openEditor(profile.id, anchor);
++        }}
++      >
++        <PlusIcon className="size-3.5" />
++      </ProfileChip>
++      <Popover
++        open={editingProfile != null}
++        onOpenChange={(open) => {
++          if (!open) setEditing(null);
++        }}
++      >
++        {editingProfile && editing ? (
++          <PopoverPopup side="top" align="start" anchor={editing.anchor} className="w-64">
++            <ProfileEditor
++              key={editingProfile.id}
++              profile={editingProfile}
++              isActive={editingProfile.id === activeProfileId}
++              scopeGroups={scopeGroups}
++              onSetProjectScopeKeys={onSetProjectScopeKeys}
++              onDone={() => setEditing(null)}
++            />
++          </PopoverPopup>
++        ) : null}
++      </Popover>
++      {hud ? createPortal(<ProfileSwitchHud hud={hud} />, document.body) : null}
++    </div>
++  );
++}
++
++/** A brief, see-through name card centered on the sidebar after a switch. Never takes input. */
++function ProfileSwitchHud({ hud }: { readonly hud: ProfileHud }) {
++  return (
++    <div
++      aria-live="polite"
++      className="pointer-events-none fixed z-100 grid place-items-center"
++      style={hud.rect}
++    >
++      <div
++        key={hud.key}
++        className={cn(
++          "flex items-center gap-2 rounded-full border border-foreground/10 bg-popover/60 py-1.5 ps-1.5 pe-3.5 text-sm font-medium text-foreground shadow-lg backdrop-blur-md transition-[opacity,scale] duration-200 ease-out starting:scale-95 starting:opacity-0",
++          hud.leaving && "scale-95 opacity-0",
++        )}
++      >
++        <span
++          className={cn(
++            "grid size-6 place-items-center rounded-full",
++            hud.profile ? projectIconColorClassName(hud.profile.color) : "text-muted-foreground",
++          )}
++          style={{ backgroundColor: "color-mix(in srgb, currentColor 18%, transparent)" }}
++        >
++          {hud.profile ? (
++            <span className="text-2xs leading-none font-semibold">
++              {profileInitial(hud.profile.name)}
++            </span>
++          ) : (
++            <LayersIcon className="size-3.5" />
++          )}
++        </span>
++        {hud.name}
++      </div>
++    </div>
++  );
++}
++
++function BadgeSummary({ badge }: { readonly badge: ProfileBadge | undefined }) {
++  const gt = useGT();
++  if (!badge) return null;
++  const parts = [
++    badge.attention > 0 ? gt`${{ count: badge.attention }} need you` : null,
++    badge.failed > 0 ? gt`${{ count: badge.failed }} failed` : null,
++    badge.done > 0 ? gt`${{ count: badge.done }} done` : null,
++    badge.working > 0 ? gt`${{ count: badge.working }} working` : null,
++  ].filter((part) => part !== null);
++  return <span className="text-muted-foreground">{parts.join(" · ")}</span>;
++}
++
++function ProfileChip(props: {
++  readonly label: ReactNode;
++  readonly badge?: ProfileBadge | undefined;
++  readonly ariaLabel?: string;
++  readonly active: boolean;
++  readonly tinted?: boolean;
++  readonly className?: string;
++  readonly children: ReactNode;
++  readonly onClick: (anchor: HTMLElement) => void;
++  readonly onEdit?: (anchor: HTMLElement) => void;
++}) {
++  const ariaLabel = props.ariaLabel ?? (typeof props.label === "string" ? props.label : undefined);
++  return (
++    <SharedTooltipTrigger
++      label={props.label}
++      side="top"
++      render={
++        <button
++          type="button"
++          aria-label={ariaLabel}
++          aria-pressed={props.active}
++          onClick={(event) => props.onClick(event.currentTarget)}
++          onDoubleClick={props.onEdit ? (event) => props.onEdit?.(event.currentTarget) : undefined}
++          onContextMenu={
++            props.onEdit
++              ? (event) => {
++                  event.preventDefault();
++                  props.onEdit?.(event.currentTarget);
++                }
++              : undefined
++          }
++          className={cn(
++            "relative grid size-6 shrink-0 place-items-center rounded-full outline-none transition-[box-shadow,background-color] duration-100",
++            "hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
++            props.active && "ring-2 ring-inset ring-current",
++            props.className,
++          )}
++          style={
++            props.tinted
++              ? { backgroundColor: "color-mix(in srgb, currentColor 16%, transparent)" }
++              : undefined
++          }
++        />
++      }
++    >
++      {props.children}
++      {props.badge ? (
++        <span
++          aria-hidden
++          className={cn(
++            "pointer-events-none absolute -top-0.5 -right-0.5 size-2.5 rounded-full border-2 border-sidebar",
++            props.badge.dotClass,
++            props.badge.pulse && "animate-pulse",
++          )}
++        />
++      ) : null}
++    </SharedTooltipTrigger>
++  );
++}
++
++function ProfileEditor(props: {
++  readonly profile: SidebarProfile;
++  readonly isActive: boolean;
++  readonly scopeGroups: readonly SidebarProjectSnapshot[];
++  readonly onSetProjectScopeKeys: (keys: readonly string[]) => void;
++  readonly onDone: () => void;
++}) {
++  const gt = useGT();
++  const messages = useMessages();
++  const updateProfile = useSidebarProfilesStore((store) => store.updateProfile);
++  const deleteProfile = useSidebarProfilesStore((store) => store.deleteProfile);
++  const { profile } = props;
++  const [name, setName] = useState(profile.name);
++
++  const commitName = () => {
++    const trimmed = name.trim();
++    if (trimmed.length > 0) updateProfile(profile.id, { name: trimmed });
++    else setName(profile.name);
++  };
++
++  const toggleProject = (key: string) => {
++    const projectKeys = profile.projectKeys.includes(key)
++      ? profile.projectKeys.filter((candidate) => candidate !== key)
++      : [...profile.projectKeys, key];
++    updateProfile(profile.id, { projectKeys });
++    if (props.isActive) props.onSetProjectScopeKeys(projectKeys);
++  };
++
++  return (
++    <div className="flex flex-col gap-3">
++      <Input
++        size="compact"
++        aria-label={gt`Profile name`}
++        value={name}
++        autoFocus
++        onChange={(event) => setName(event.currentTarget.value)}
++        onBlur={commitName}
++        onKeyDown={(event) => {
++          if (event.key === "Enter") {
++            commitName();
++            props.onDone();
++          }
++        }}
++      />
++      <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label={gt`Profile color`}>
++        {PROJECT_ICON_COLORS.map((entry) => (
++          <button
++            key={entry.value}
++            type="button"
++            role="radio"
++            aria-checked={profile.color === entry.value}
++            aria-label={messages(entry.label)}
++            onClick={() => updateProfile(profile.id, { color: entry.value })}
++            className={cn(
++              "grid size-4 place-items-center rounded-full text-white outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
++              entry.swatchClassName,
++            )}
++          >
++            {profile.color === entry.value ? (
++              <CheckIcon className="size-2.5" strokeWidth={4} aria-hidden />
++            ) : null}
++          </button>
++        ))}
++      </div>
++      <div className="flex flex-col gap-1">
++        <span className="text-xs text-muted-foreground">
++          {profile.projectKeys.length === 0 ? gt`Projects (none yet)` : gt`Projects`}
++        </span>
++        <div className="-mx-1 flex max-h-56 flex-col overflow-y-auto">
++          {props.scopeGroups.map((project) => {
++            const checked = profile.projectKeys.includes(project.projectKey);
++            return (
++              <button
++                key={project.projectKey}
++                type="button"
++                role="checkbox"
++                aria-checked={checked}
++                onClick={() => toggleProject(project.projectKey)}
++                className="flex min-h-7 items-center gap-2 rounded-md px-1 text-left text-sm outline-none hover:bg-accent focus-visible:bg-accent"
++              >
++                <ProjectFavicon
++                  project={project}
++                  fallbackProjects={groupIconFallbacks(project.memberProjects, project)}
++                  className="size-4 shrink-0"
++                />
++                <span className="min-w-0 flex-1 truncate">{project.displayName}</span>
++                <CheckIcon
++                  className={cn("size-3.5 shrink-0", checked ? "opacity-100" : "opacity-0")}
++                />
++              </button>
++            );
++          })}
++        </div>
++      </div>
++      <div className="flex items-center justify-between">
++        <Button
++          size="sm"
++          variant="ghost-destructive"
++          onClick={() => {
++            deleteProfile(profile.id);
++            if (props.isActive) props.onSetProjectScopeKeys([]);
++            props.onDone();
++          }}
++        >
++          <Trash2Icon />
++          {gt`Delete`}
++        </Button>
++        <Button size="sm" variant="outline" onClick={props.onDone}>
++          {gt`Done`}
++        </Button>
++      </div>
++    </div>
++  );
++}
+diff --git a/apps/web/src/sidebarProfilesStore.ts b/apps/web/src/sidebarProfilesStore.ts
+new file mode 100644
+index 0000000000..5b033324f5
+--- /dev/null
++++ b/apps/web/src/sidebarProfilesStore.ts
+@@ -0,0 +1,132 @@
++import type { ProjectIconColor } from "@t3tools/contracts";
++import { create } from "zustand";
++
++import { PROJECT_ICON_COLORS } from "./projectIconColors";
++
++/**
++ * Browser-style sidebar profiles. A profile is a named, colored set of project scope keys;
++ * switching profiles sets the sidebar's project scope. Stored per browser like the scope itself.
++ */
++export interface SidebarProfile {
++  readonly id: string;
++  readonly name: string;
++  readonly color: ProjectIconColor;
++  readonly projectKeys: readonly string[];
++}
++
++interface PersistedProfiles {
++  readonly profiles: readonly SidebarProfile[];
++  readonly activeProfileId: string | null;
++}
++
++interface SidebarProfilesStore extends PersistedProfiles {
++  readonly createProfile: (projectKeys: readonly string[]) => SidebarProfile;
++  readonly updateProfile: (
++    id: string,
++    patch: Partial<Pick<SidebarProfile, "name" | "color" | "projectKeys">>,
++  ) => void;
++  readonly deleteProfile: (id: string) => void;
++  readonly setActiveProfileId: (id: string | null) => void;
++}
++
++const STORAGE_KEY = "t3code:sidebar-profiles:v1";
++const COLOR_VALUES = new Set<string>(PROJECT_ICON_COLORS.map((entry) => entry.value));
++// Skip gray so new profiles get a visible color first.
++const NEW_PROFILE_COLORS = PROJECT_ICON_COLORS.map((entry) => entry.value).filter(
++  (color) => color !== "gray",
++);
++
++function readPersisted(): PersistedProfiles {
++  try {
++    const raw = window.localStorage.getItem(STORAGE_KEY);
++    if (!raw) return { profiles: [], activeProfileId: null };
++    const parsed = JSON.parse(raw) as Partial<PersistedProfiles>;
++    const profiles = (Array.isArray(parsed.profiles) ? parsed.profiles : []).flatMap((entry) => {
++      if (!entry || typeof entry.id !== "string" || typeof entry.name !== "string") return [];
++      return [
++        {
++          id: entry.id,
++          name: entry.name,
++          color: COLOR_VALUES.has(entry.color) ? entry.color : "gray",
++          projectKeys: Array.isArray(entry.projectKeys)
++            ? entry.projectKeys.filter((key: unknown): key is string => typeof key === "string")
++            : [],
++        } satisfies SidebarProfile,
++      ];
++    });
++    const activeProfileId = profiles.some((profile) => profile.id === parsed.activeProfileId)
++      ? (parsed.activeProfileId ?? null)
++      : null;
++    return { profiles, activeProfileId };
++  } catch {
++    return { profiles: [], activeProfileId: null };
++  }
++}
++
++function writePersisted(state: PersistedProfiles) {
++  try {
++    window.localStorage.setItem(
++      STORAGE_KEY,
++      JSON.stringify({ profiles: state.profiles, activeProfileId: state.activeProfileId }),
++    );
++  } catch {
++    // Storage can be unavailable (private mode, quota); profiles then last for the session.
++  }
++}
++
++function sameKeys(a: readonly string[], b: readonly string[]) {
++  return a.length === b.length && a.every((key, index) => key === b[index]);
++}
++
++export const useSidebarProfilesStore = create<SidebarProfilesStore>((set, get) => {
++  const commit = (next: PersistedProfiles) => {
++    set(next);
++    writePersisted(next);
++  };
++  return {
++    ...(typeof window === "undefined" ? { profiles: [], activeProfileId: null } : readPersisted()),
++    createProfile: (projectKeys) => {
++      const { profiles } = get();
++      let number = profiles.length + 1;
++      while (profiles.some((profile) => profile.name === `Profile ${number}`)) number += 1;
++      const profile: SidebarProfile = {
++        id: `profile-${Date.now().toString(36)}-${profiles.length}`,
++        name: `Profile ${number}`,
++        color: NEW_PROFILE_COLORS[profiles.length % NEW_PROFILE_COLORS.length] ?? "blue",
++        projectKeys: [...projectKeys],
++      };
++      commit({ profiles: [...profiles, profile], activeProfileId: profile.id });
++      return profile;
++    },
++    updateProfile: (id, patch) => {
++      const { profiles, activeProfileId } = get();
++      let changed = false;
++      const next = profiles.map((profile) => {
++        if (profile.id !== id) return profile;
++        const updated = { ...profile, ...patch };
++        if (
++          updated.name === profile.name &&
++          updated.color === profile.color &&
++          sameKeys(updated.projectKeys, profile.projectKeys)
++        ) {
++          return profile;
++        }
++        changed = true;
++        return updated;
++      });
++      if (changed) commit({ profiles: next, activeProfileId });
++    },
++    deleteProfile: (id) => {
++      const { profiles, activeProfileId } = get();
++      commit({
++        profiles: profiles.filter((profile) => profile.id !== id),
++        activeProfileId: activeProfileId === id ? null : activeProfileId,
++      });
++    },
++    setActiveProfileId: (id) => {
++      const { profiles, activeProfileId } = get();
++      if (id === activeProfileId) return;
++      commit({ profiles, activeProfileId: id });
++    },
++  };
++});
+-- 
+2.56.1
+
