@@ -1,4 +1,4 @@
-From f9592f1c3112bf600dc2edb38758504687b1a0c1 Mon Sep 17 00:00:00 2001
+From 47561d6e641e0001d01fb99abcb28c753cd514a6 Mon Sep 17 00:00:00 2001
 From: Satont <satontworldwide@gmail.com>
 Date: Sun, 20 Dec 2026 18:35:04 +0300
 Subject: [PATCH] feat(web): add profile hotkeys, reordering, and Hyprland
@@ -7,8 +7,11 @@ Subject: [PATCH] feat(web): add profile hotkeys, reordering, and Hyprland
 ---
  apps/web/src/appInit.tsx                      | 142 ++++++++++++++-
  .../components/sidebar/SidebarProfileBar.tsx  | 167 ++++++++++++++++--
- apps/web/src/sidebarProfilesStore.ts          |  33 +++-
- 3 files changed, 327 insertions(+), 15 deletions(-)
+ apps/web/src/keybindings.ts                   |   6 +-
+ apps/web/src/sidebarProfilesStore.ts          |  52 +++++-
+ apps/web/src/state/server.ts                  |  11 +-
+ packages/shared/src/keybindings.ts            |   1 -
+ 6 files changed, 360 insertions(+), 19 deletions(-)
 
 diff --git a/apps/web/src/appInit.tsx b/apps/web/src/appInit.tsx
 index 705860594d..02212dfa94 100644
@@ -226,7 +229,7 @@ index 705860594d..02212dfa94 100644
  
  /**
 diff --git a/apps/web/src/components/sidebar/SidebarProfileBar.tsx b/apps/web/src/components/sidebar/SidebarProfileBar.tsx
-index 230ee7956f..6027a98e0e 100644
+index 230ee7956f..43809920a7 100644
 --- a/apps/web/src/components/sidebar/SidebarProfileBar.tsx
 +++ b/apps/web/src/components/sidebar/SidebarProfileBar.tsx
 @@ -2,13 +2,22 @@ import { groupIconFallbacks } from "@t3tools/client-runtime/state/project-groupi
@@ -274,7 +277,7 @@ index 230ee7956f..6027a98e0e 100644
      if (next !== undefined) switchTo(next, direction);
    });
  
-+  // Ctrl+Shift+Q / Ctrl+Shift+E cycle profiles backward / forward (layout-independent via event.code).
++  // Ctrl+Alt+Q / Ctrl+Alt+E cycle profiles backward / forward (layout-independent via event.code).
 +  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers global keyboard shortcuts for profile cycling
 +  useEffect(() => {
 +    return registerCommands(
@@ -283,7 +286,7 @@ index 230ee7956f..6027a98e0e 100644
 +        capture: true,
 +        onKeyDown: (event) => {
 +          if (event.isComposing) return false;
-+          if (!event.ctrlKey || !event.shiftKey || event.altKey || event.metaKey) return false;
++          if (!event.ctrlKey || !event.altKey || event.shiftKey || event.metaKey) return false;
 +          if (useSidebarProfilesStore.getState().profiles.length === 0) return false;
 +          if (event.code === "KeyQ") {
 +            event.preventDefault();
@@ -508,20 +511,79 @@ index 230ee7956f..6027a98e0e 100644
        </div>
      </div>
    );
+diff --git a/apps/web/src/keybindings.ts b/apps/web/src/keybindings.ts
+index 869c08e87f..d3b60559da 100644
+--- a/apps/web/src/keybindings.ts
++++ b/apps/web/src/keybindings.ts
+@@ -27,6 +27,7 @@ import {
+ import { isElectron } from "./env";
+ import { isEditableFocused } from "./lib/editableFocus";
+ import { projectScriptIdFromCommand } from "./projectScripts";
++import { isSidebarProfileCycleShortcut } from "./sidebarProfilesStore";
+ import { getKeyboardLayoutMap } from "@t3tools/shared/keyboardLayout";
+ 
+ export type { ShortcutModifierStateLike } from "@t3tools/shared/keybindings";
+@@ -181,6 +182,7 @@ export function effectiveShortcutsForCommand(
+     if (!matchesWhenClause(binding.whenAst, context)) continue;
+ 
+     const shortcut = shortcutForContext(binding, context);
++    if (isSidebarProfileCycleShortcut(shortcut, platform)) continue;
+     const conflictKey = shortcutConflictKey(shortcut, platform);
+     if (claimedShortcuts.has(conflictKey)) {
+       continue;
+@@ -259,9 +261,10 @@ function matchShortcutCommand(
+   allowDottedIFallback: boolean,
+   filterCommands: boolean,
+ ): KeybindingCommand | null {
++  const platform = resolvePlatform(options);
+   const { keys, matches: matchesEvent } = createKeybindingShortcutMatcher(
+     event,
+-    resolvePlatform(options),
++    platform,
+     options?.keyboardLayoutMap ?? getKeyboardLayoutMap(),
+     allowDottedIFallback,
+   );
+@@ -320,6 +323,7 @@ function matchShortcutCommand(
+   for (const index of candidates) {
+     const binding = keybindings[index];
+     if (!binding) continue;
++    if (isSidebarProfileCycleShortcut(binding.shortcut, platform)) continue;
+     if (!matchesKey(binding)) continue;
+     const bindingContext = readContext();
+     const contextDependent = resolveShortcutForComposerModifier(binding, true) !== binding.shortcut;
 diff --git a/apps/web/src/sidebarProfilesStore.ts b/apps/web/src/sidebarProfilesStore.ts
-index 5b033324f5..2c867d7dcd 100644
+index 5b033324f5..7daf230331 100644
 --- a/apps/web/src/sidebarProfilesStore.ts
 +++ b/apps/web/src/sidebarProfilesStore.ts
-@@ -3,6 +3,8 @@ import { create } from "zustand";
+@@ -3,6 +3,27 @@ import { create } from "zustand";
  
  import { PROJECT_ICON_COLORS } from "./projectIconColors";
  
 +export const STREAM_SAFE_TITLE_MARKER = " [t3-stream:ok]";
 +
++/** True for Ctrl+Alt+Q / Ctrl+Alt+E (including Mod+Alt+Q/E on non-Mac), reserved for cycling sidebar profiles. */
++export function isSidebarProfileCycleShortcut(
++  shortcut: {
++    readonly key: string;
++    readonly ctrlKey: boolean;
++    readonly altKey: boolean;
++    readonly shiftKey: boolean;
++    readonly metaKey: boolean;
++    readonly modKey: boolean;
++  },
++  platform = typeof navigator === "undefined" ? "" : navigator.platform,
++): boolean {
++  const key = shortcut.key.toLowerCase();
++  if (key !== "q" && key !== "e") return false;
++  if (!shortcut.altKey || shortcut.shiftKey || shortcut.metaKey) return false;
++  const isMac = /mac|iphone|ipad|ipod/i.test(platform);
++  return shortcut.ctrlKey || (shortcut.modKey && !isMac);
++}
++
  /**
   * Browser-style sidebar profiles. A profile is a named, colored set of project scope keys;
   * switching profiles sets the sidebar's project scope. Stored per browser like the scope itself.
-@@ -12,6 +14,7 @@ export interface SidebarProfile {
+@@ -12,6 +33,7 @@ export interface SidebarProfile {
    readonly name: string;
    readonly color: ProjectIconColor;
    readonly projectKeys: readonly string[];
@@ -529,7 +591,7 @@ index 5b033324f5..2c867d7dcd 100644
  }
  
  interface PersistedProfiles {
-@@ -23,9 +26,11 @@ interface SidebarProfilesStore extends PersistedProfiles {
+@@ -23,9 +45,11 @@ interface SidebarProfilesStore extends PersistedProfiles {
    readonly createProfile: (projectKeys: readonly string[]) => SidebarProfile;
    readonly updateProfile: (
      id: string,
@@ -542,7 +604,7 @@ index 5b033324f5..2c867d7dcd 100644
    readonly setActiveProfileId: (id: string | null) => void;
  }
  
-@@ -51,6 +56,7 @@ function readPersisted(): PersistedProfiles {
+@@ -51,6 +75,7 @@ function readPersisted(): PersistedProfiles {
            projectKeys: Array.isArray(entry.projectKeys)
              ? entry.projectKeys.filter((key: unknown): key is string => typeof key === "string")
              : [],
@@ -550,7 +612,7 @@ index 5b033324f5..2c867d7dcd 100644
          } satisfies SidebarProfile,
        ];
      });
-@@ -94,6 +100,7 @@ export const useSidebarProfilesStore = create<SidebarProfilesStore>((set, get) =
+@@ -94,6 +119,7 @@ export const useSidebarProfilesStore = create<SidebarProfilesStore>((set, get) =
          name: `Profile ${number}`,
          color: NEW_PROFILE_COLORS[profiles.length % NEW_PROFILE_COLORS.length] ?? "blue",
          projectKeys: [...projectKeys],
@@ -558,7 +620,7 @@ index 5b033324f5..2c867d7dcd 100644
        };
        commit({ profiles: [...profiles, profile], activeProfileId: profile.id });
        return profile;
-@@ -107,6 +114,7 @@ export const useSidebarProfilesStore = create<SidebarProfilesStore>((set, get) =
+@@ -107,6 +133,7 @@ export const useSidebarProfilesStore = create<SidebarProfilesStore>((set, get) =
          if (
            updated.name === profile.name &&
            updated.color === profile.color &&
@@ -566,7 +628,7 @@ index 5b033324f5..2c867d7dcd 100644
            sameKeys(updated.projectKeys, profile.projectKeys)
          ) {
            return profile;
-@@ -123,6 +131,29 @@ export const useSidebarProfilesStore = create<SidebarProfilesStore>((set, get) =
+@@ -123,6 +150,29 @@ export const useSidebarProfilesStore = create<SidebarProfilesStore>((set, get) =
          activeProfileId: activeProfileId === id ? null : activeProfileId,
        });
      },
@@ -596,6 +658,51 @@ index 5b033324f5..2c867d7dcd 100644
      setActiveProfileId: (id) => {
        const { profiles, activeProfileId } = get();
        if (id === activeProfileId) return;
+diff --git a/apps/web/src/state/server.ts b/apps/web/src/state/server.ts
+index 9574259df5..42fcb56f7d 100644
+--- a/apps/web/src/state/server.ts
++++ b/apps/web/src/state/server.ts
+@@ -27,6 +27,7 @@ import { connectionAtomRuntime } from "../connection/runtime";
+ import { environmentAtomList } from "./environmentAtomList";
+ import { primaryEnvironmentIdAtom, localEnvironmentIdAtom } from "./primaryEnvironment";
+ import { environmentSession } from "./session";
++import { isSidebarProfileCycleShortcut } from "../sidebarProfilesStore";
+ import { reuseProvidersIgnoringCheckedAt } from "./serverProviders.logic";
+ import {
+   reuseProviderUpdateCandidates,
+@@ -175,12 +176,18 @@ const environmentConnectionsAtom = Atom.make((get) => {
+   return environments;
+ });
+ 
+-export const primaryServerKeybindingsAtom = createShortcutKeybindingsAtom({
++const rawPrimaryServerKeybindingsAtom = createShortcutKeybindingsAtom({
+   primaryEnvironmentIdAtom,
+   localEnvironmentIdAtom,
+   primaryConfigAtom: primaryServerConfigAtom,
+   environmentsAtom: environmentConnectionsAtom,
+-}).pipe(Atom.withLabel("web-primary-server-keybindings"));
++});
++
++export const primaryServerKeybindingsAtom = Atom.make((get) =>
++  get(rawPrimaryServerKeybindingsAtom).filter(
++    (rule) => !isSidebarProfileCycleShortcut(rule.shortcut),
++  ),
++).pipe(Atom.withLabel("web-primary-server-keybindings"));
+ 
+ const EMPTY_ENVIRONMENT_THEMES: ReadonlyArray<EnvironmentTheme> = [];
+ 
+diff --git a/packages/shared/src/keybindings.ts b/packages/shared/src/keybindings.ts
+index 093c9ea23a..31adf91d3d 100644
+--- a/packages/shared/src/keybindings.ts
++++ b/packages/shared/src/keybindings.ts
+@@ -71,7 +71,6 @@ export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
+   { key: "mod+]", command: "navigation.forward", when: "!terminalFocus" },
+   { key: "mod+j", command: "terminal.toggle" },
+   { key: "mod+alt+b", command: "rightPanel.toggle" },
+-  { key: "mod+alt+e", command: "rightPanel.toggleMaximized" },
+   { key: "mod+shift+b", command: "threadPanel.toggle", when: "!terminalFocus" },
+   { key: "mod+t", command: "rightPanel.new", when: "rightPanelOpen && !terminalFocus" },
+   { key: "mod+d", command: "terminal.split", when: "terminalFocus" },
 -- 
 2.56.1
 
