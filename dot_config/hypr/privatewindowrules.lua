@@ -1,17 +1,32 @@
--- Ardia (GPUI shell) хардкодит Wayland app_id = "dev.ardia.browser" и игнорирует --class,
--- поэтому отличаем рабочий инстанс по /proc/<pid>/cmdline и вешаем на окно тег "ardia-work".
+-- Ardia игнорирует --class и хардкодит Wayland app_id ("ardia", "ardia-little",
+-- "ardia-settings", "ardia-import"; ранее "dev.ardia.browser"), поэтому отличаем
+-- рабочий инстанс по /proc/<pid>/cmdline и /proc/<pid>/environ (без привязки к class)
+-- и вешаем на окно тег "ardia-work".
 local ARDIA_WORK_TAG = "ardia-work"
 
 local function hasTag(win, target)
     local tags = win.tags
     if type(tags) == "table" then
         for _, t in ipairs(tags) do
-            if t == target then
+            if t == target or t == (target .. "*") then
                 return true
             end
         end
     end
     return false
+end
+
+local function readProcFile(pid, name)
+    local f = io.open("/proc/" .. tostring(pid) .. "/" .. name, "rb")
+    if not f then
+        return nil
+    end
+    local data = f:read("*a")
+    f:close()
+    if not data or data == "" then
+        return nil
+    end
+    return data
 end
 
 local function isArdiaWorkWindow(win)
@@ -22,26 +37,31 @@ local function isArdiaWorkWindow(win)
     if not pid or pid <= 0 then
         return false
     end
-    local f = io.open("/proc/" .. tostring(pid) .. "/cmdline", "rb")
-    if not f then
+    local cmdline = readProcFile(pid, "cmdline")
+    if not cmdline then
         return false
     end
-    local cmdline = f:read("*a")
-    f:close()
-    if not cmdline or cmdline == "" then
-        return false
-    end
-    return cmdline:find("%-%-class=ardia%-work", 1) ~= nil
+    if cmdline:find("%-%-class=ardia%-work", 1) ~= nil
+        or cmdline:find("%-%-class%zardia%-work", 1) ~= nil
         or cmdline:find("%-%-user%-data%-dir=[^%z]*/ardia%-work", 1) ~= nil
+        or cmdline:find("%-%-user%-data%-dir%z[^%z]*/ardia%-work", 1) ~= nil
         or cmdline:find("%-%-data%-dir=[^%z]*/ardia%-work", 1) ~= nil
+        or cmdline:find("%-%-data%-dir%z[^%z]*/ardia%-work", 1) ~= nil
+    then
+        return true
+    end
+    local argv0 = cmdline:match("^[^%z]+") or ""
+    if argv0:lower():find("ardia", 1, true) ~= nil then
+        local env = readProcFile(pid, "environ")
+        if env and ("\0" .. env):find("%zARDIA_DATA_DIR=[^%z]*/ardia%-work", 1) ~= nil then
+            return true
+        end
+    end
+    return false
 end
 
 local function tagArdiaWorkWindow(win)
     if not win or hasTag(win, ARDIA_WORK_TAG) then
-        return
-    end
-    local cls = win.class
-    if cls ~= "" and cls ~= "dev.ardia.browser" and cls ~= "ardia-work" then
         return
     end
     if isArdiaWorkWindow(win) then
