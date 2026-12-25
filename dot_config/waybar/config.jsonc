@@ -6,7 +6,7 @@
     "margin-bottom": 3,
     "margin-left": 6,
     "margin-right": 6,
-    "modules-left": ["hyprland/workspaces", "mpris", "custom/herdr"],
+    "modules-left": ["hyprland/workspaces", "mpris", "custom/t3code"],
     "modules-center": ["clock"],
     "modules-right": [
       "hyprland/language",
@@ -14,6 +14,7 @@
       "memory",
       "disk",
       "pulseaudio",
+      "custom/lamzu-mouse",
       "custom/oneplus-buds",
       "tray",
       "custom/color-picker",
@@ -73,8 +74,8 @@
       },
     },
     "mpris": {
-      "format": "{player_icon}  {artist} - {title}",
-      "format-paused": "{status_icon}  {artist} - {title}",
+      "format": "<span line_height='17408'>{player_icon}  {artist} - {title}</span>",
+      "format-paused": "<span line_height='17408'>{status_icon}  {artist} - {title}</span>",
       "tooltip-format": "{player}  ({status})\r{artist} - {title}\r\rLeft-Click:   Play / Pause\rMiddle-Click: Previous Track\rRight-Click:  Next Track",
       "title-len": 20,
       "player-icons": {
@@ -190,6 +191,13 @@
       "format": "{}",
       "return-type": "json",
     },
+    "custom/lamzu-mouse": {
+      "exec": "~/.config/waybar/scripts/lamzu-mouse-battery.py",
+      "interval": 30,
+      "return-type": "json",
+      "on-click": "pkill -RTMIN+8 waybar",
+      "signal": 8,
+    },
     "custom/oneplus-buds": {
       "exec": "~/.config/waybar/scripts/oneplus-buds-battery.sh",
       "interval": 30,
@@ -199,6 +207,12 @@
       "exec": "~/.config/waybar/scripts/herdr.sh",
       "interval": 2,
       "return-type": "json"
+    },
+    "custom/t3code": {
+      "exec": "~/.config/waybar/scripts/t3code.sh",
+      "interval": 2,
+      "return-type": "json",
+      "escape": true
     }
   },
 ]

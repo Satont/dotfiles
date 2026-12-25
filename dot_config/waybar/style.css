@@ -78,12 +78,21 @@
 }
 
 
-#custom-herdr {
+#custom-herdr,
+#custom-t3code {
   background: #222222;
   color: #a6e3a1;
   border-radius: 12pt;
   margin-left: 8pt;
   padding: 0 8pt;
+}
+
+#custom-t3code.waiting {
+  color: #f9e2af;
+}
+
+#custom-t3code.offline {
+  color: #6c7086;
 }
 
 
@@ -144,6 +153,27 @@
 #pulseaudio {
   color: #74c7ec;
   margin-right: 10pt;
+}
+
+#custom-lamzu-mouse {
+  margin-right: 10pt;
+}
+
+#custom-lamzu-mouse.charging,
+#custom-lamzu-mouse.full {
+  color: #a6e3a1;
+}
+
+#custom-lamzu-mouse.warning {
+  color: #f9e2af;
+}
+
+#custom-lamzu-mouse.critical {
+  color: #f38ba8;
+}
+
+#custom-lamzu-mouse.disconnected {
+  color: #6c7086;
 }
 
 #custom-color-picker {
